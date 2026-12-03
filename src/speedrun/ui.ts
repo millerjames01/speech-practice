@@ -48,6 +48,7 @@ import {
   getPrefs,
   getSprintBest,
   importProgress,
+  onProgressSaved,
   mergeProgress,
   migrateProgress,
   needsMigration,
@@ -65,6 +66,7 @@ import { SPRINT_SECONDS, conjugation, conjugationPool, openTenses, roundFrom, sp
 import { planLessonReview, planToday, type SrsCard } from './srs';
 import { planVocab, planVocabSet, setDue, unlockedSets, vocab, vocabStats } from './vocab';
 import { decodeSync, downloadSync, encodeSync, formatShortCode, uploadSync } from './sync';
+import { cloudSync, rewindCloud, type CloudResult } from './cloud';
 import {
   betterVoiceTip,
   catalanVoice,
@@ -123,6 +125,7 @@ const AUTO_ADVANCE_SECONDS = 3;
 let cleanups: (() => void)[] = [];
 
 function resetView(root: HTMLElement): void {
+  onMap = false;
   for (const fn of cleanups) fn();
   cleanups = [];
   stopSpeaking();
@@ -592,6 +595,8 @@ export function renderSpeedrun(root: HTMLElement, nav: SpeedrunNav, incomingSync
   // A new version arrived while the app was open: load it now, between sessions.
   if (updateReady() && !incomingSync) return location.reload();
   resetView(root);
+  startCloud(root, nav);
+  onMap = true;
   if (incomingSync) queueMicrotask(() => void receiveSync(root, nav, incomingSync));
   const migrated = migrateIfNeeded();
   const content = loadSpeedrun();
@@ -798,14 +803,123 @@ export function renderSpeedrun(root: HTMLElement, nav: SpeedrunNav, incomingSync
         button('Export progress', () => downloadProgress(), 'sr-btn ghost small'),
         button('Import progress', () => pickProgressFile(root, nav, banners), 'sr-btn ghost small'),
         button('Reset progress', () => {
-          if (confirm('Clear all Speedrun progress, best times, XP and reviews?')) {
+          const note = cloudOn() ? ' Progress from your other devices merges back in at the next sync.' : '';
+          if (confirm(`Clear all Speedrun progress, best times, XP and reviews on this device?${note}`)) {
             resetProgress();
+            rewindCloud();
             renderSpeedrun(root, nav);
           }
         }, 'sr-btn ghost small'),
       ),
+      cloudLine(),
       el('p', { class: 'sr-version' }, versionLabel()),
     ),
+  );
+}
+
+/* ---------- automatic sync through Homestead ---------- */
+
+/** The map is showing (and safe to redraw when another device's progress arrives). */
+let onMap = false;
+let cloudView: { root: HTMLElement; nav: SpeedrunNav } | null = null;
+let lastCloud: { result: CloudResult; at: number } | null = null;
+let syncing: Promise<CloudResult> | null = null;
+let again = false;
+let cloudTimer: ReturnType<typeof setTimeout> | undefined;
+const cloudWatchers = new Set<() => void>();
+
+const cloudOn = () => lastCloud !== null && lastCloud.result.status !== 'off';
+
+function runCloud(): Promise<CloudResult> {
+  if (syncing) {
+    again = true;
+    return syncing;
+  }
+  syncing = cloudSync().then((result) => {
+    lastCloud = { result, at: Date.now() };
+    syncing = null;
+    // Another device's progress arrived: redraw the map, never a lesson in progress.
+    if (result.status === 'synced' && result.devices > 0 && onMap && cloudView) renderSpeedrun(cloudView.root, cloudView.nav);
+    for (const fn of cloudWatchers) fn();
+    if (again) {
+      again = false;
+      void runCloud();
+    }
+    return result;
+  });
+  return syncing;
+}
+
+/** A few seconds after progress changes, publish it (and pick up anything new). */
+function scheduleCloud(): void {
+  if (lastCloud?.result.status === 'off') return;
+  clearTimeout(cloudTimer);
+  cloudTimer = setTimeout(() => void runCloud(), 3000);
+}
+
+let cloudStarted = false;
+function startCloud(root: HTMLElement, nav: SpeedrunNav): void {
+  cloudView = { root, nav };
+  if (cloudStarted) return;
+  cloudStarted = true;
+  onProgressSaved(scheduleCloud);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && lastCloud?.result.status !== 'off') void runCloud();
+  });
+  addEventListener('online', () => scheduleCloud());
+  void runCloud();
+}
+
+function cloudText(): string {
+  if (!lastCloud) return 'Checking for Homestead sync…';
+  const { result, at } = lastCloud;
+  switch (result.status) {
+    case 'synced': {
+      const mins = Math.round((Date.now() - at) / 60_000);
+      return `Synced ${mins < 1 ? 'just now' : `${mins} min ago`}. Progress on your other devices merges in automatically.`;
+    }
+    case 'offline':
+      return 'Offline. Progress syncs when you’re back online.';
+    case 'signed-out':
+      return 'Signed out of Homestead. Reload the page to sign in; sync picks up where it left off.';
+    case 'error':
+      return `Sync failed: ${result.message}`;
+    default:
+      return '';
+  }
+}
+
+/** One line under the footer buttons, kept current; nothing where Homestead isn't there. */
+function cloudLine(): HTMLElement {
+  const line = el('p', { class: 'sr-version', role: 'status' });
+  const update = () => {
+    line.textContent = lastCloud?.result.status === 'off' ? '' : cloudText();
+    line.hidden = !line.textContent;
+  };
+  update();
+  cloudWatchers.add(update);
+  cleanups.push(() => cloudWatchers.delete(update));
+  return line;
+}
+
+/** The automatic-sync part of the Sync devices panel. */
+function cloudSection(): HTMLElement | null {
+  if (lastCloud?.result.status === 'off') return null;
+  const status = el('p', { class: 'sr-muted', role: 'status' }, cloudText());
+  const now = button('Sync now', async () => {
+    now.disabled = true;
+    status.textContent = 'Syncing…';
+    await runCloud();
+    status.textContent = cloudText();
+    now.disabled = false;
+  }, 'sr-btn primary');
+  return el(
+    'div',
+    {},
+    el('h3', { class: 'sr-section-label' }, 'Automatic'),
+    status,
+    el('div', { class: 'sr-actions' }, now),
+    el('h3', { class: 'sr-section-label' }, 'By hand'),
   );
 }
 
@@ -936,6 +1050,7 @@ function openSyncPanel(root: HTMLElement, nav: SpeedrunNav): void {
 
   ({ close } = modal(
     el('h2', { class: 'sr-modal-title' }, 'Sync devices'),
+    cloudSection(),
     el(
       'p',
       { class: 'sr-muted' },
@@ -1018,9 +1133,11 @@ function pickProgressFile(root: HTMLElement, nav: SpeedrunNav, banners: HTMLElem
   input.addEventListener('change', async () => {
     const file = input.files?.[0];
     if (!file) return;
-    if (!confirm('Replace the progress on this device with the progress in this file?')) return;
+    const note = cloudOn() ? ' Progress from your other devices merges back in at the next sync.' : '';
+    if (!confirm(`Replace the progress on this device with the progress in this file?${note}`)) return;
     try {
       importProgress(await file.text());
+      rewindCloud();
       renderSpeedrun(root, nav);
     } catch (err) {
       banners.prepend(errorBox(err instanceof Error ? err.message : String(err)));
