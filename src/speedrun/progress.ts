@@ -103,12 +103,21 @@ function read(): Store {
   }
 }
 
+const saveListeners = new Set<() => void>();
+
+/** Calls back after every save of progress (cloud sync pushes on it). Returns an unsubscribe. */
+export function onProgressSaved(fn: () => void): () => void {
+  saveListeners.add(fn);
+  return () => saveListeners.delete(fn);
+}
+
 function write(store: Store): void {
   try {
     localStorage.setItem(KEY, JSON.stringify(store));
   } catch {
     // Storage unavailable: progress lasts for this page only.
   }
+  for (const fn of saveListeners) fn();
 }
 
 export function allLessonRecords(): Record<string, LessonRecord> {
@@ -408,6 +417,7 @@ export function resetProgress(): void {
   } catch {
     // Nothing to clear.
   }
+  for (const fn of saveListeners) fn();
 }
 
 export function formatMs(ms: number): string {

@@ -60,6 +60,8 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   const { request } = event;
   if (request.method !== 'GET' || new URL(request.url).origin !== self.location.origin) return;
+  // Homestead's API (sync, login checks) is live data: never from the cache.
+  if (new URL(request.url).pathname.startsWith('/api/')) return;
 
   // Pages: network first so updates arrive, cached shell when offline. The page
   // skips the browser's HTTP cache too (GitHub Pages lets it keep a page for

@@ -68,6 +68,20 @@ Before practising, replace the `REPLACE_WITH_VOICE_ID` placeholders in
     for free, the best option short of ElevenLabs.
   - Android: Settings → Text-to-speech → Speech services by Google → install
     Català.
+- **Automatic sync through Homestead.** At trainer.jimmiller.dev, progress
+  syncs by itself: on opening the app, on coming back to it, and a few seconds
+  after each answer. Each device keeps one snapshot on Homestead
+  (`progress/<device id>` in the `trainer` app) and merges the others' with the
+  same newest-answer-wins rule as sync codes, so devices converge whatever the
+  order and nothing overwrites anything. Preferences stay per device. The
+  status line under the map's buttons and *Sync devices → Automatic* say when
+  it last synced; offline, it waits; signed out, it says to reload. Anywhere
+  else (localhost, the old GitHub Pages copy) it stays off. Code:
+  `src/speedrun/cloud.ts`.
+- **Backups and restore stay.** *Export progress* downloads a file; *Import
+  progress* replaces this device's progress with one. With automatic sync on,
+  your other devices' progress merges back in at the next sync, so a restore
+  or reset only ever changes this device.
 - **Sync between phone and PC, no account.** *Sync devices* (bottom of the
   map) → *Get sync code* on one device shows a code like `AU4-DFN-HWN`; type it
   under *Receive* on the other. Progress merges — for each item the newest
