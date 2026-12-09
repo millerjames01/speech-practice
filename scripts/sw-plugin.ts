@@ -66,15 +66,25 @@ self.addEventListener('fetch', (event) => {
   // Pages: network first so updates arrive, cached shell when offline. The page
   // skips the browser's HTTP cache too (GitHub Pages lets it keep a page for
   // ten minutes), so a reopen after a deploy never loads the previous build.
+  //
+  // The fetch keeps the navigation's own redirect mode (manual), so when the
+  // Cloudflare Access login has expired its redirect to the login page comes
+  // back as an opaque redirect that the browser follows. Fetching by URL would
+  // follow it here instead, fail on the cross-origin hop, and show the stale
+  // shell or, with no shell cached, ERR_FAILED. Only a real page is cached.
   if (request.mode === 'navigate') {
     event.respondWith(
-      fetch(request.url, { cache: 'no-store', credentials: 'same-origin' })
+      fetch(request, { cache: 'no-store' })
         .then((response) => {
-          const copy = response.clone();
-          caches.open(CACHE).then((cache) => cache.put('./index.html', copy));
+          if (response.ok && response.type === 'basic') {
+            const copy = response.clone();
+            caches.open(CACHE).then((cache) => cache.put('./index.html', copy));
+          }
           return response;
         })
-        .catch(() => caches.match('./index.html', { ignoreSearch: true })),
+        .catch(() =>
+          caches.match('./index.html', { ignoreSearch: true }).then((hit) => hit || Response.error()),
+        ),
     );
     return;
   }
